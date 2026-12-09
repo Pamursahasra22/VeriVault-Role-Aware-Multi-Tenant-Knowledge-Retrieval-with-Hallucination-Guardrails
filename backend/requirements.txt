@@ -1,0 +1,39 @@
+# Web Framework & Server
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+pydantic==2.10.4
+pydantic-settings==2.7.1
+email-validator==2.2.0
+
+# Database, Async Driver, Migrations & pgvector
+sqlalchemy[asyncio]==2.0.36
+asyncpg==0.30.0
+psycopg[binary]==3.2.3
+alembic==1.14.0
+pgvector==0.3.6
+
+# Cache & Queue
+redis==5.2.1
+
+# Security & Authentication
+PyJWT==2.10.1
+argon2-cffi==23.1.0
+
+# Document Extraction & File Validation
+pymupdf==1.25.1
+python-docx==1.1.2
+filetype==1.2.0
+
+# AI / ML, Embeddings, NLI & Multi-Agent Orchestration
+sentence-transformers==3.3.1
+transformers==4.47.1
+sentencepiece==0.2.0
+torch>=2.4.0
+langgraph==0.2.60
+httpx==0.28.1
+
+# Testing & Code Quality
+pytest==8.3.4
+pytest-asyncio==0.25.0
+ruff==0.8.4

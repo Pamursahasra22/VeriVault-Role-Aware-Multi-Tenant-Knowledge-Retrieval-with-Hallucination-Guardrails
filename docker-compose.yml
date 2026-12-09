@@ -1,0 +1,229 @@
+# =============================================================================
+# SentinelRAG — Production Docker Compose Orchestration Stack
+# Services: PostgreSQL 16 + pgvector, Redis 7, Ollama (qwen2.5:3b), Alembic Migrator,
+#           FastAPI Backend (rag_app_user), Ingestion Worker, Next.js 15 Frontend
+# =============================================================================
+name: sentinelrag-prod
+
+x-backend-common-env: &backend-common-env
+  APP_NAME: ${APP_NAME:-SentinelRAG Enterprise}
+  APP_ENV: ${APP_ENV:-production}
+  APP_DEBUG: "false"
+  BACKEND_HOST: "0.0.0.0"
+  BACKEND_PORT: "8000"
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-enterprise_rag}
+  POSTGRES_ADMIN_USER: ${POSTGRES_ADMIN_USER:-postgres_admin}
+  POSTGRES_ADMIN_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD must be set in .env}
+  POSTGRES_APP_USER: ${POSTGRES_APP_USER:-rag_app_user}
+  POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}
+  DATABASE_ADMIN_URL: postgresql+asyncpg://${POSTGRES_ADMIN_USER:-postgres_admin}:${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-enterprise_rag}
+  DATABASE_APP_URL: postgresql+asyncpg://${POSTGRES_APP_USER:-rag_app_user}:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-enterprise_rag}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379/0
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set in .env}
+  JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+  RATE_LIMIT_AUTH_PER_MINUTE: ${RATE_LIMIT_AUTH_PER_MINUTE:-10}
+  RATE_LIMIT_QUERY_PER_MINUTE: ${RATE_LIMIT_QUERY_PER_MINUTE:-30}
+  UPLOAD_STORAGE_DIR: /app/storage/uploads
+  MAX_UPLOAD_FILE_SIZE_MB: ${MAX_UPLOAD_FILE_SIZE_MB:-25}
+  ALLOWED_UPLOAD_EXTENSIONS: ${ALLOWED_UPLOAD_EXTENSIONS:-.pdf,.docx,.txt,.csv}
+  CHUNK_SIZE_TOKENS: ${CHUNK_SIZE_TOKENS:-450}
+  CHUNK_OVERLAP_TOKENS: ${CHUNK_OVERLAP_TOKENS:-75}
+  EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-BAAI/bge-small-en-v1.5}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+  OLLAMA_BASE_URL: http://ollama:11434
+  LLM_MODEL_NAME: ${LLM_MODEL_NAME:-qwen2.5:3b}
+  LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
+  LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1024}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+  NLI_MODEL_NAME: ${NLI_MODEL_NAME:-MoritzLaurer/DeBERTa-v3-small-mnli-fever-docnli-ling-2c}
+  NLI_DEVICE: ${NLI_DEVICE:-cpu}
+  MIN_RETRIEVAL_SIMILARITY: ${MIN_RETRIEVAL_SIMILARITY:-0.35}
+  TOP_K_RETRIEVAL: ${TOP_K_RETRIEVAL:-6}
+  MIN_FAITHFULNESS_SCORE: ${MIN_FAITHFULNESS_SCORE:-0.85}
+  MAX_CONTRADICTION_PROBABILITY: ${MAX_CONTRADICTION_PROBABILITY:-0.50}
+  MIN_ENTAILMENT_PROBABILITY: ${MIN_ENTAILMENT_PROBABILITY:-0.60}
+  MAX_REGENERATION_ATTEMPTS: ${MAX_REGENERATION_ATTEMPTS:-2}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-enterprise_rag}
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD must be set in .env}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-rag_app_user}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER:-postgres_admin} -d ${POSTGRES_DB:-enterprise_rag}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}"
+    volumes:
+      - redis_data:/data
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}\" ping | grep PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    networks:
+      - internal_net
+      - model_egress_net
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  ollama-init:
+    image: ollama/ollama:latest
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-qwen2.5:3b}
+    entrypoint: ["/bin/sh", "-c", "ollama pull \"$LLM_MODEL_NAME\""]
+    networks:
+      - internal_net
+
+  migrator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      <<: *backend-common-env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal_net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      <<: *backend-common-env
+    volumes:
+      - upload_storage:/app/storage/uploads
+      - hf_model_cache:/app/.cache/huggingface
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    networks:
+      - internal_net
+      - edge_net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health/live"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      <<: *backend-common-env
+    command: ["python", "-m", "app.workers.ingestion_worker"]
+    volumes:
+      - upload_storage:/app/storage/uploads
+      - hf_model_cache:/app/.cache/huggingface
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    networks:
+      - internal_net
+      - model_egress_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: /api/v1
+        BACKEND_INTERNAL_URL: http://backend:8000
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+      NEXT_PUBLIC_API_BASE_URL: /api/v1
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - edge_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+networks:
+  internal_net:
+    driver: bridge
+    internal: true
+  model_egress_net:
+    driver: bridge
+  edge_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  ollama_models:
+  upload_storage:
+  hf_model_cache:

@@ -1,0 +1,9 @@
+node_modules/
+.next/
+out/
+.env
+.env.*
+!.env.local.example
+npm-debug.log*
+yarn-error.log*
+.git/

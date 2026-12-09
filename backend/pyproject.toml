@@ -1,0 +1,17 @@
+[project]
+name = "enterprise-rag-backend"
+version = "0.1.0"
+description = "Role-Aware Multi-Tenant Knowledge Retrieval with Hallucination Guardrails and Multi-Agent Verification"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
